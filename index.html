@@ -6,7 +6,7 @@
 <title>Cofre 10k</title>
 <link rel="icon" type="image/png" href="./icon.png">
 <link rel="apple-touch-icon" href="./icon.png">
-<link rel="manifest" href="./manifest.webmanifest">
+<link rel="manifest" href="./manifest.json">
 <meta name="theme-color" content="#09090b">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Cofre 10k">
@@ -62,7 +62,10 @@ input,select{width:100%;background:var(--bg);border:1px solid var(--line);border
 .love .bar i{background:linear-gradient(90deg,#ec4899,#f472b6)}
 .note{font-family:Caveat,cursive;font-size:19px;color:#d8b4fe;text-align:center;border-top:1px solid var(--line);margin-top:14px;padding-top:8px}
 .check{display:flex;gap:8px;align-items:center;margin-top:12px}.check input{width:auto;margin:0}
-#toast{position:fixed;left:16px;right:16px;bottom:90px;margin:auto;max-width:420px;background:var(--p1);border-radius:14px;padding:12px;text-align:center;opacity:0;pointer-events:none;transition:.3s}
+.top{justify-content:flex-end}.top h1{margin-right:auto}.warn{color:#fbbf24}
+#lock{position:fixed;inset:0;background:var(--bg);z-index:50;display:flex;flex-direction:column;justify-content:center;padding:32px;text-align:center;gap:6px}
+textarea{width:100%;min-height:110px;background:var(--bg);color:var(--txt);border:1px solid var(--line);border-radius:14px;padding:12px;font:inherit;margin-top:10px}
+#toast{z-index:60;position:fixed;left:16px;right:16px;bottom:90px;margin:auto;max-width:420px;background:var(--p1);border-radius:14px;padding:12px;text-align:center;opacity:0;pointer-events:none;transition:.3s}
 #toast.show{opacity:1}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -80,6 +83,8 @@ const TAGS=['Salário semanal','Extra','Pix'];
 const LARA='lara', LCATS=['Presente','Lazer com a Lara'];
 function ensureLara(s){
   if(!s.vaults.some(v=>v.id===LARA))s.vaults.push({id:LARA,name:'Presente / Lazer com a Lara',icon:'💜',goal:150000});
+  s.fixed=s.fixed||[];s.dates=s.dates||[];
+  s.cfg=Object.assign({split:{meta:30,lara:10},food:{limit:0,per:'month'}},s.cfg);
   s.debts=s.debts||[]; // Quem me deve: {id,name,cents,note,date,paid,txId}
   return s;
 }
@@ -124,7 +129,7 @@ function removeTx(id){
   const rest=state.tx.filter(t=>t.id!==id);
   if(balance(rest)<0||state.vaults.some(v=>vaultTotal(v.id,rest)<0))
     return toast('Esse valor já foi usado. Apague antes os lançamentos que dependem dele.');
-  state.tx=rest;state.debts.forEach(d=>{if(d.txId===id){d.paid=false;delete d.txId}});commit();toast('Lançamento apagado.');
+  state.fixed.forEach(f=>{if(f.txId===id){delete f.paidMonth;delete f.txId}});state.tx=rest;state.debts.forEach(d=>{if(d.txId===id){d.paid=false;delete d.txId}});commit();toast('Lançamento apagado.');
 }
 function removeVault(id){ // o dinheiro volta para o saldo disponível
   state.tx=state.tx.filter(t=>t.vault!==id);
@@ -143,7 +148,11 @@ function loadDemo(){
 
 /* ========== 4. INTERFACE ========== */
 const $=s=>document.querySelector(s);
-const R=c=>(c/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+let priv=false, PIN=null;
+try{priv=localStorage.getItem('cofre10k:priv')==='1';PIN=localStorage.getItem('cofre10k:pin')}catch(e){}
+let locked=!!PIN;
+const R=c=>priv?'R$ ••••':real(c);
+const real=c=>(c/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const pct=(a,b)=>b?Math.min(100,a/b*100):0;
 let lastOffset=2*Math.PI*88;
@@ -165,29 +174,30 @@ function txView(list){
     const v=state.vaults.find(v=>v.id===t.vault)?.name;
     const title={adjin:'Ajuste de saldo (PicPay)',adjout:'Ajuste de saldo (PicPay)',in:t.desc||'Ganho',out:t.desc+(t.note?': '+t.note:''),save:'Guardado em '+v,take:'Resgate de '+v}[t.type];
     const cls={in:'ok',out:'bad'}[t.type]||'';
-    return `<div class="card row"><div style="min-width:0">${esc(title)}${t.lara||t.vault===LARA?'<span class="tag">💜 Lara</span>':''}<div class="mut">${new Date(t.date).toLocaleDateString('pt-BR')}${t.type==='out'&&t.vault?', pago pelo cofre':''}</div></div>
+    return `<div class="card row"><div style="min-width:0">${esc(priv&&(t.lara||t.vault===LARA)?'Oculto':title)}${!priv&&(t.lara||t.vault===LARA)?'<span class="tag">💜 Lara</span>':''}<div class="mut">${new Date(t.date).toLocaleDateString('pt-BR')}${t.type==='out'&&t.vault?', pago pelo cofre':''}</div></div>
     <div class="row"><b class="${cls}">${{in:'+',out:'−',save:'→',take:'←',adjin:'+',adjout:'−'}[t.type]} ${R(t.cents)}</b><button data-act="del" data-id="${t.id}" aria-label="Apagar lançamento">✕</button></div></div>`;
   }).join('');
 }
 function catView(list){
   const outs=list.filter(t=>t.type==='out'), total=sum(outs), by={};
-  outs.forEach(t=>by[t.desc]=(by[t.desc]||0)+t.cents);
+  outs.forEach(t=>{const k=priv&&(t.lara||t.vault===LARA)?'Privado':t.desc;by[k]=(by[k]||0)+t.cents});
   return `<div class="card"><div class="row"><b>Gastos por categoria</b><b class="bad">${R(total)}</b></div>`+
     (total?Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([c,v])=>`<div class="row" style="margin-top:12px"><span>${esc(c)}</span><span>${R(v)} <span class="mut">${Math.round(v/total*100)}%</span></span></div><div class="bar" style="margin:6px 0 0"><i style="width:${v/total*100}%"></i></div>`).join(''):'<p class="mut">Nenhum gasto neste período.</p>')+'</div>';
 }
 const views={
-  home(){const l=inPeriod();return ringView()+`
+  home(){const l=inPeriod();return dueView()+ringView()+`
     <div class="grid"><button class="pri" data-act="in">Quanto ganhei agora?</button><button data-act="out">Registrar gasto</button></div>
-    <div class="card row" style="margin-top:10px"><div><span class="mut">Saldo disponível</span><br><b>${R(balance())}</b></div><button class="mut" data-act="adjust">Ajustar saldo (PicPay)</button></div>
+    <div class="card row" style="margin-top:10px"><div><span class="mut">Saldo disponível</span><br><b>${R(balance())}</b></div><button class="mut" data-act="adjust">Ajustar saldo (PicPay)</button></div>${freeView()}
     ${periodView()}<div class="grid"><div class="card"><span class="mut">Ganhos</span><br><b class="ok">${R(of('in',l))}</b></div><div class="card"><span class="mut">Gastos</span><br><b class="bad">${R(of('out',l))}</b></div></div>
-    <h2>Últimos lançamentos</h2>${txView([...l].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,4))}
+    ${foodView()}${fixedView()}<h2>Últimos lançamentos</h2>${txView([...l].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,4))}
     <p style="text-align:center;margin-top:20px"><button class="mut" data-act="demo">Carregar dados de exemplo</button> <button class="mut" data-act="clear">Limpar tudo</button></p>`},
   vaults(){return `<h1>Cofres</h1><p class="mut" style="margin-bottom:14px">Saldo disponível: ${R(balance())}</p>`+state.vaults.filter(v=>v.id!==LARA).map(v=>{const t=vaultTotal(v.id);return `
     <div class="card"><div class="row"><b>${esc(v.icon)} ${esc(v.name)}</b><button data-act="delv" data-id="${v.id}" aria-label="Excluir cofre">✕</button></div>
     <div class="bar"><i style="width:${pct(t,v.goal)}%"></i></div><p class="mut">${R(t)} de ${R(v.goal)} (${Math.floor(pct(t,v.goal))}%)</p>
     <div class="grid" style="margin-top:10px"><button class="pri" data-act="save" data-id="${v.id}">Guardar</button><button data-act="take" data-id="${v.id}">Resgatar</button></div></div>`}).join('')+
     '<button style="width:100%" data-act="new">+ Criar novo cofre</button>'},
-  lara(){const v=state.vaults.find(v=>v.id===LARA), t=vaultTotal(LARA), l=state.tx.filter(x=>x.lara||x.vault===LARA);
+  lara(){if(priv)return '<h1>Aba oculta 🙈</h1><p class="card mut" style="margin-top:12px">Toque no olho no topo para mostrar.</p>';
+    const v=state.vaults.find(v=>v.id===LARA), t=vaultTotal(LARA), l=state.tx.filter(x=>x.lara||x.vault===LARA);
     return `<div class="love"><div class="who"><button class="foto" data-act="foto" aria-label="Trocar foto da Lara"><span>👩🏽</span><img src="${state.foto||'./lara.jpg'}" alt="Foto da Lara" onerror="this.remove()"><small>😍</small></button>
     <div><h1>Lara ❤️</h1><p class="mut">Cofre do nosso lazer e presentes</p></div></div>
     <b style="display:block;font-size:32px;margin-top:12px">${R(t)}</b><p class="mut">Próximo rolê / Surpresa</p>
@@ -196,10 +206,10 @@ const views={
     <p class="note">Separado com carinho para nós dois ✨</p></div>
     <div class="grid"><button class="mut" data-act="goal">Editar meta</button><button class="mut" data-act="take" data-id="lara">Resgatar p/ saldo</button></div>
     <input type="file" id="fotofile" accept="image/*" hidden><p class="mut" style="margin-top:10px">Toque na foto para trocar. Este cofre não entra na meta de R$ 10 mil.</p>
-    <h2>Movimentações</h2>${l.length?txView(l):'<p class="card mut">Nada ainda. Guarde um valor ou registre um rolê.</p>'}`},
+    ${datesView()}<h2>Movimentações</h2>${l.length?txView(l):'<p class="card mut">Nada ainda. Guarde um valor ou registre um rolê.</p>'}`},
   debts(){const open=state.debts.filter(d=>!d.paid), paid=state.debts.filter(d=>d.paid);
-    const item=d=>`<div class="card"><div class="row"><div style="min-width:0"><b>${esc(d.name)}</b><div class="mut">${esc([d.note,d.date&&d.date.split('-').reverse().join('/')].filter(Boolean).join(', '))}</div></div><b class="${d.paid?'mut':'ok'}">${R(d.cents)}</b></div>
-      <div class="row" style="margin-top:10px;justify-content:flex-end">${d.paid?'<span class="mut" style="margin-right:auto">Pago ✓</span>':`<button class="pri" data-act="pay" data-id="${d.id}" style="margin-right:auto">Marcar como pago</button><button data-act="edit" data-id="${d.id}">Editar</button>`}<button data-act="deld" data-id="${d.id}">Excluir</button></div></div>`;
+    const item=d=>`<div class="card"><div class="row"><div style="min-width:0"><b>${esc(d.name)}</b><div class="mut">${esc([d.note,br(d.date),d.paid&&d.paidAt&&'pago em '+br(d.paidAt)].filter(Boolean).join(', '))}${!d.paid&&d.due?'<br>'+when(d.due):''}</div></div><b class="${d.paid?'mut':'ok'}">${R(d.cents)}</b></div>
+      <div class="row" style="margin-top:10px;justify-content:flex-end">${d.paid?'<span class="mut" style="margin-right:auto">Pago ✓</span>':`<button class="pri" data-act="pay" data-id="${d.id}" style="margin-right:auto">Marcar como pago</button><button data-act="edit" data-id="${d.id}">Editar</button><button data-act="copy" data-id="${d.id}" aria-label="Copiar cobrança">📋</button>`}<button data-act="deld" data-id="${d.id}">Excluir</button></div></div>`;
     return `<h1>Quem me deve</h1><div class="card" style="margin-top:12px"><span class="mut">Total a receber</span><br><b style="font-size:28px" class="ok">${R(sum(open))}</b></div>
     <button class="pri" style="width:100%;margin-bottom:12px" data-act="edit">+ Nova cobrança</button>
     ${open.map(item).join('')||'<p class="card mut">Ninguém te deve no momento.</p>'}${paid.length?'<h2>Pagos</h2>'+paid.map(item).join(''):''}`},
@@ -208,7 +218,9 @@ const views={
     <input type="file" id="file" accept=".json,application/json" hidden>`}
 };
 function render(){
-  $('#app').innerHTML=views[ui.tab]();
+  if(locked)return lockView();
+  $('#lock')?.remove();
+  $('#app').innerHTML=`<div class="row top"><h1>Cofre 10k</h1><button data-act="eye" aria-label="Ocultar ou mostrar valores">${priv?'🙈':'👁️'}</button><button data-act="pin" aria-label="PIN">🔒</button></div>`+views[ui.tab]();
   $('#nav').innerHTML=[['home','Início'],['vaults','Cofres'],['lara','Lara ❤️'],['debts','Me devem'],['history','Histórico']].map(([k,l])=>`<button class="${ui.tab===k?'on':''}" data-act="tab" data-id="${k}">${l}</button>`).join('');
   const arc=$('#arc');
   if(arc){arc.getBoundingClientRect();lastOffset=2*Math.PI*88*(1-pct(saved(),GOAL)/100);arc.style.strokeDashoffset=lastOffset}
@@ -236,7 +248,7 @@ function moneySheet(type,id){
   const title={in:'Quanto ganhei agora?',out:'Registrar gasto',save:'Guardar em '+v?.name,take:'Resgatar de '+v?.name}[type];
   const max=type==='take'?vaultTotal(id):balance();
   let extra='';
-  if(type==='in')extra=chips(TAGS)+'<input id="desc" maxlength="40" placeholder="Descrição (opcional)">';
+  if(type==='in')extra=chips(TAGS)+'<input id="desc" maxlength="40" placeholder="Descrição (opcional)"><button type="button" style="width:100%;margin-top:10px" data-act="split">✂️ Dividir pagamento</button>';
   else if(type==='out')extra=`<select id="desc" aria-label="Categoria">${CATS.map(c=>`<option>${c}</option>`).join('')}</select>`;
   else extra=`<p class="mut" style="margin-top:8px">Disponível: ${R(max)}</p>`;
   openSheet(title,valInput+extra,'Confirmar',()=>{
@@ -285,10 +297,10 @@ function goalSheet(){
 /* ========== QUEM ME DEVE ========== */
 function debtSheet(id){
   const d=state.debts.find(d=>d.id===id);
-  openSheet(d?'Editar cobrança':'Nova cobrança',`<input id="name" maxlength="30" placeholder="Nome" value="${esc(d?.name||'')}"><input id="val" inputmode="decimal" placeholder="Quanto me deve (R$)" value="${d?(d.cents/100).toFixed(2).replace('.',','):''}"><input id="note" maxlength="40" placeholder="Obs.: Pix, Lanche, Empréstimo" value="${esc(d?.note||'')}"><input id="date" type="date" aria-label="Data" value="${esc(d?.date||'')}">`,'Salvar',()=>{
+  openSheet(d?'Editar cobrança':'Nova cobrança',`<input id="name" maxlength="30" placeholder="Nome" value="${esc(d?.name||'')}"><input id="val" inputmode="decimal" placeholder="Quanto me deve (R$)" value="${d?(d.cents/100).toFixed(2).replace('.',','):''}"><input id="note" maxlength="40" placeholder="Obs.: Pix, Lanche, Empréstimo" value="${esc(d?.note||'')}"><p class="mut" style="margin-top:10px">Data</p><input id="date" type="date" aria-label="Data" value="${esc(d?.date||'')}"><p class="mut" style="margin-top:10px">Prazo / lembrete (opcional)</p><input id="due" type="date" aria-label="Prazo" value="${esc(d?.due||'')}">`,'Salvar',()=>{
     const name=$('#name').value.trim(), cents=parseMoney($('#val').value);
     if(!name||!cents){toast('Preencha o nome e o valor.');return false}
-    const data={name,cents,note:$('#note').value.trim(),date:$('#date').value};
+    const data={name,cents,note:$('#note').value.trim(),date:$('#date').value,due:$('#due').value};
     if(d)Object.assign(d,data);else state.debts.push({id:uid(),paid:false,...data});
     commit();
   });
@@ -296,7 +308,7 @@ function debtSheet(id){
 function paySheet(id){
   const d=state.debts.find(d=>d.id===id);
   openSheet('Recebeu de '+d.name+'?',`<p style="margin-top:10px">${R(d.cents)}</p><label class="check"><input type="checkbox" id="add" checked> Somar ao meu saldo como ganho</label><p class="mut">Desmarque se você já registrou ou ajustou o saldo com esse valor.</p>`,'Marcar como pago',()=>{
-    d.paid=true;
+    d.paid=true;d.paidAt=day(new Date());
     if($('#add').checked){addTx('in',d.cents,'Recebido de '+d.name);d.txId=state.tx[state.tx.length-1].id}
     commit();toast('Marcado como pago.');
   });
@@ -312,6 +324,123 @@ function setPhoto(file){
   };img.onerror=fail;img.src=reader.result};
   reader.onerror=fail;reader.readAsDataURL(file);
 }
+
+/* ========== DATAS E SOBRA ========== */
+const day=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const br=x=>x?x.split('-').reverse().join('/'):'';
+const daysTo=x=>Math.round((new Date(x+'T00:00')-new Date(day(new Date())+'T00:00'))/864e5);
+const when=x=>{const n=daysTo(x);return n<0?`<span class="bad">venceu em ${esc(br(x))}</span>`:n?`em ${n} dia(s), ${esc(br(x))}`:'<span class="warn">é hoje</span>'};
+const month=()=>day(new Date()).slice(0,7);
+const pending=()=>sum(state.fixed.filter(f=>f.paidMonth!==month()));
+function freeView(){
+  const free=balance()-pending(), days=(7-new Date().getDay())%7+1;
+  return `<div class="card">${free>=0?`<span class="mut">Livre até domingo, sem tocar nos cofres</span><br><b class="ok">${R(free)}</b> <span class="mut">(${R(Math.floor(free/days))} por dia)</span>`:`<b class="warn">Faltam ${R(-free)} para cobrir os gastos fixos.</b>`}<div class="mut">Fixos a pagar no mês: ${R(pending())}</div></div>`;
+}
+function dueView(){
+  const l=state.debts.filter(d=>!d.paid&&d.due&&daysTo(d.due)<=2);
+  return l.length?`<button class="card warn" style="width:100%" data-act="tab" data-id="debts">🔔 ${l.length} cobrança(s) vencendo ou atrasada(s)</button>`:'';
+}
+
+/* ========== RADAR DE ALIMENTAÇÃO ========== */
+function foodView(){
+  const food=t=>t.type==='out'&&t.desc==='Alimentação', l=inPeriod().filter(food), total=sum(l), now=new Date(), {limit,per}=state.cfg.food;
+  const first=Math.min(Date.now(),...state.tx.filter(food).map(t=>Date.parse(t.date)));
+  const n={day:1,week:(now.getDay()+6)%7+1,month:now.getDate()}[ui.period]||Math.floor((now-first)/864e5)+1;
+  const keep=ui.period;ui.period=per;const used=sum(inPeriod().filter(food));ui.period=keep;
+  const k=limit?used/limit:0, color=k>=1?'var(--bad)':k>=.7?'#fbbf24':'var(--p3)';
+  return `<h2>Radar de Alimentação 🍔</h2><div class="card"><div class="row"><b style="font-size:22px">${R(total)}</b><button class="mut" data-act="food">Editar limite</button></div>
+  <p class="mut">Média: ${R(Math.round(total/n))} por dia${n>=7?`, ${R(Math.round(total/n*7))} por semana`:''}</p>
+  ${limit?`<div class="bar"><i style="width:${Math.min(100,k*100)}%;background:${color}"></i></div><p class="mut">${R(used)} de ${R(limit)} ${per==='week'?'na semana':'no mês'}${k>=1?'. <b class="bad">Limite estourado</b>':k>=.7?'. <b class="warn">Atenção</b>':''}</p>`:''}</div>`;
+}
+function foodSheet(){
+  openSheet('Limite de alimentação',valInput+'<select id="per"><option value="month">Por mês</option><option value="week">Por semana</option></select>','Salvar',()=>{
+    const c=parseMoney($('#val').value);if(!c){toast('Digite um valor válido.');return false}
+    state.cfg.food={limit:c,per:$('#per').value};commit();
+  });
+}
+
+/* ========== GASTOS FIXOS ========== */
+function fixedView(){
+  return `<h2>Gastos fixos</h2>`+state.fixed.map(f=>`<div class="card row"><div>${esc(f.name)}<div class="mut">${R(f.cents)}</div></div><div class="row">${f.paidMonth===month()?'<span class="ok">Pago ✓</span>':`<button data-act="fpay" data-id="${f.id}">Pagar</button>`}<button data-act="fedit" data-id="${f.id}" aria-label="Editar">✎</button><button data-act="fdel" data-id="${f.id}" aria-label="Excluir">✕</button></div></div>`).join('')+'<button style="width:100%" data-act="fedit">+ Gasto fixo mensal</button>';
+}
+// formulário simples de nome + valor (+ data), usado por fixos e datas especiais
+function itemSheet(list,id,title,withDate){
+  const it=state[list].find(x=>x.id===id);
+  openSheet(title,`<input id="name" maxlength="30" placeholder="Nome" value="${esc(it?.name||'')}"><input id="val" inputmode="decimal" placeholder="Valor (R$)" value="${it?(it.cents/100).toFixed(2).replace('.',','):''}">`+(withDate?`<input id="date" type="date" aria-label="Data" value="${esc(it?.date||'')}">`:''),'Salvar',()=>{
+    const data={name:$('#name').value.trim(),cents:parseMoney($('#val').value)};
+    if(withDate)data.date=$('#date').value;
+    if(!data.name||!data.cents||(withDate&&!data.date)){toast('Preencha todos os campos.');return false}
+    if(it)Object.assign(it,data);else state[list].push({id:uid(),...data});
+    commit();
+  });
+}
+function fixedPay(id){
+  const f=state.fixed.find(f=>f.id===id);
+  openSheet('Pagar '+f.name,`<p style="margin-top:10px">${R(f.cents)}</p><label class="check"><input type="checkbox" id="add" checked> Registrar como gasto agora</label>`,'Marcar como pago',()=>{
+    if($('#add').checked){
+      if(f.cents>balance()){toast('Saldo disponível insuficiente.');return false}
+      addTx('out',f.cents,f.name);f.txId=state.tx[state.tx.length-1].id;
+    }
+    f.paidMonth=month();commit();
+  });
+}
+
+/* ========== DATAS ESPECIAIS ========== */
+function datesView(){
+  const have=vaultTotal(LARA);
+  return '<h2>Datas especiais 🗓️</h2>'+[...state.dates].sort((a,b)=>a.date.localeCompare(b.date)).map(d=>`<div class="card"><div class="row"><b>${esc(d.name)}</b><div class="row"><button data-act="dedit" data-id="${d.id}" aria-label="Editar">✎</button><button data-act="ddel" data-id="${d.id}" aria-label="Excluir">✕</button></div></div><p class="mut">${daysTo(d.date)<0?'Já passou, '+esc(br(d.date)):when(d.date)}</p><p class="mut">Alvo ${R(d.cents)}, o cofre cobre ${Math.floor(pct(have,d.cents))}%</p></div>`).join('')+'<button style="width:100%" data-act="dedit">+ Nova data</button>';
+}
+
+/* ========== DIVIDIR PAGAMENTO ========== */
+function splitSheet(value){
+  const vs=state.vaults.filter(v=>v.id!==LARA), sp=state.cfg.split;
+  const field=(id,l,v)=>`<p class="mut" style="margin-top:10px">${l} (%)</p><input id="${id}" inputmode="numeric" value="${v}">`;
+  const calc=()=>{const c=parseMoney($('#val').value), a=+$('#pm').value.replace(',','.'), b=+$('#pl').value.replace(',','.');
+    const m=vs.length?Math.round(c*a/100):0, l=Math.min(Math.round(c*b/100),c-m);
+    return {c,a,b,m,l,ok:c&&a>=0&&b>=0&&a+b<=100}};
+  openSheet('Dividir pagamento',valInput+`<select id="to" aria-label="Cofre da meta">${vs.map(v=>`<option value="${v.id}">${esc(v.name)}</option>`).join('')}</select>`+field('pm','Para o cofre escolhido',sp.meta)+field('pl','Para o cofre da Lara',sp.lara)+'<p id="prev" style="margin-top:10px"></p>','Confirmar divisão',()=>{
+    const x=calc();if(!x.ok){toast('Confira o valor e os percentuais (soma até 100).');return false}
+    addTx('in',x.c,'Salário semanal');
+    if(x.m)addTx('save',x.m,'',$('#to').value);
+    if(x.l)addTx('save',x.l,'',LARA);
+    state.cfg.split={meta:x.a,lara:x.b};commit();toast('Pagamento dividido.');
+  });
+  $('#val').value=value;
+  const show=()=>{const x=calc();$('#prev').textContent=x.ok?`Cofre: ${real(x.m)} | Lara: ${real(x.l)} | Livre: ${real(x.c-x.m-x.l)}`:'Informe o valor. A soma vai até 100%.'};
+  $('#sheet form').oninput=show;show();
+}
+
+/* ========== COBRANÇA PARA WHATSAPP ========== */
+function copyDebt(id){
+  const d=state.debts.find(d=>d.id===id);
+  const msg=`Oi, ${d.name}! Passando para lembrar do valor de ${real(d.cents)}${d.note?' ('+d.note+')':''}${d.due?', com prazo em '+br(d.due):''}. Quando puder, me manda? Obrigado! 🙂`;
+  const manual=()=>openSheet('Copie a mensagem',`<textarea readonly>${esc(msg)}</textarea>`,'Fechar',()=>{});
+  navigator.clipboard?navigator.clipboard.writeText(msg).then(()=>toast('Mensagem copiada.'),manual):manual();
+}
+
+/* ========== PRIVACIDADE E PIN (bloqueio apenas visual) ========== */
+function setPin(v){PIN=v;try{v?localStorage.setItem('cofre10k:pin',v):localStorage.removeItem('cofre10k:pin')}catch(e){toast('Não foi possível salvar o PIN.')}}
+const pinInput=id=>`<input id="${id}" type="password" inputmode="numeric" maxlength="4" placeholder="PIN de 4 dígitos" autocomplete="off">`;
+function pinSheet(){
+  openSheet(PIN?'Trocar ou remover PIN':'Criar PIN rápido',pinInput('np')+`<p class="mut" style="margin-top:8px">É só um bloqueio visual neste navegador, não é criptografia bancária.${PIN?' Deixe vazio para remover.':''}</p>`,'Salvar',()=>{
+    const v=$('#np').value;
+    if(!(PIN&&!v)&&!/^\d{4}$/.test(v)){toast('Use 4 números.');return false}
+    setPin(v||null);toast(v?'PIN ativado.':'PIN removido.');
+  });
+}
+function lockView(){
+  $('#app').innerHTML='';$('#nav').innerHTML='';
+  if($('#lock'))return;
+  const el=document.createElement('div');el.id='lock';
+  el.innerHTML=`<h1>🔒 Cofre 10k</h1>${pinInput('unlock')}<p class="mut">Bloqueio visual, não é criptografia bancária.</p><button class="mut" data-act="forgot">Esqueci o PIN</button>`;
+  document.body.append(el);
+  $('#unlock').oninput=e=>{const v=e.target.value;if(v.length<4)return;if(v===PIN){locked=false;render()}else{e.target.value='';toast('PIN incorreto.')}};
+}
+let away=0;
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)away=Date.now();
+  else if(PIN&&away&&Date.now()-away>60000){locked=true;$('#sheet').close();render()}
+});
 
 /* ========== BACKUP ========== */
 let downloads=null; // disponível quando o app roda como artifact
@@ -332,6 +461,10 @@ function validBackup(s){
   const has=x=>x===LARA||s.vaults.some(v=>v.id===x);
   if(s.foto!==undefined&&!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(s.foto))return false;
   if(s.debts!==undefined&&!(Array.isArray(s.debts)&&s.debts.every(d=>d&&id(d.id)&&typeof d.name==='string'&&money(d.cents)&&opt(d.note)&&opt(d.date)&&typeof d.paid==='boolean'&&(d.txId===undefined||id(d.txId)))))return false;
+  const list=(a,f)=>a===undefined||Array.isArray(a)&&a.every(x=>x&&id(x.id)&&typeof x.name==='string'&&money(x.cents)&&f(x));
+  if(!list(s.fixed,x=>opt(x.paidMonth))||!list(s.dates,x=>/^\d{4}-\d\d-\d\d$/.test(x.date))||!(s.debts||[]).every(d=>opt(d.due)&&opt(d.paidAt)))return false;
+  const c=s.cfg;
+  if(c&&!(c.split&&c.food&&[c.split.meta,c.split.lara,c.food.limit].every(n=>Number.isFinite(n)&&n>=0)))return false;
   return s.tx.every(t=>t&&id(t.id)&&['in','out','save','take','adjin','adjout'].includes(t.type)&&money(t.cents)&&typeof t.date==='string'&&!isNaN(Date.parse(t.date))&&opt(t.desc)&&opt(t.note)&&
     (t.type==='save'||t.type==='take'?has(t.vault):t.vault===undefined||has(t.vault)));
 }
@@ -339,7 +472,7 @@ async function importBackup(file){
   let s;try{s=JSON.parse(await file.text())}catch(e){}
   if(!validBackup(s))return toast('Esse arquivo não é um backup válido do Cofre 10k.');
   ask('Substituir seus dados?',`O backup tem ${s.tx.length} lançamentos. Os dados atuais (${state.tx.length} lançamentos) e as cobranças serão sobrescritos.`,()=>{
-    state=ensureLara({vaults:s.vaults,tx:s.tx,debts:s.debts,foto:s.foto||state.foto});canSave=true;commit();toast('Backup restaurado.');
+    state=ensureLara({vaults:s.vaults,tx:s.tx,debts:s.debts,fixed:s.fixed,dates:s.dates,cfg:s.cfg,foto:s.foto||state.foto});canSave=true;commit();toast('Backup restaurado.');
   });
 }
 document.addEventListener('change',e=>{
@@ -363,15 +496,27 @@ document.addEventListener('click',e=>{
   else if(act==='edit')debtSheet(id);
   else if(act==='pay')paySheet(id);
   else if(act==='deld')ask('Excluir cobrança?','O histórico de ganhos não muda.',()=>{state.debts=state.debts.filter(d=>d.id!==id);commit()});
+  else if(act==='split'){const v=$('#val').value;$('#sheet').close();splitSheet(v)}
+  else if(act==='food')foodSheet();
+  else if(act==='fedit')itemSheet('fixed',id,'Gasto fixo mensal');
+  else if(act==='dedit')itemSheet('dates',id,'Data especial',true);
+  else if(act==='fpay')fixedPay(id);
+  else if(act==='fdel'||act==='ddel'){const k=act==='fdel'?'fixed':'dates';ask('Excluir item?','Essa ação não pode ser desfeita.',()=>{state[k]=state[k].filter(x=>x.id!==id);commit()})}
+  else if(act==='copy')copyDebt(id);
+  else if(act==='eye'){priv=!priv;try{localStorage.setItem('cofre10k:priv',priv?'1':'0')}catch(e){}render()}
+  else if(act==='pin')pinSheet();
+  else if(act==='forgot')openSheet('Remover o PIN?','<input id="ok" placeholder="Digite REMOVER"><p class="mut">Seus dados são mantidos.</p>','Remover PIN',()=>{if($('#ok').value.trim().toUpperCase()!=='REMOVER')return false;setPin(null);locked=false;render()});
   else if(act==='new')vaultSheet();
   else if(act==='close')$('#sheet').close();
   else if(act==='chip'){$('#desc').value=b.textContent;b.parentNode.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b))}
   else if(act==='del')ask('Apagar lançamento?','Essa ação não pode ser desfeita.',()=>removeTx(id));
   else if(act==='delv')ask('Excluir cofre?','O dinheiro volta ao saldo disponível e o histórico deste cofre é apagado.',()=>removeVault(id));
-  else if(act==='demo')state.tx.length||state.vaults.length>2||state.debts.length?ask('Carregar exemplo?','Seus dados atuais serão substituídos.',loadDemo):loadDemo();
-  else if(act==='clear')ask('Limpar tudo?','Cofres, lançamentos, cobranças e foto serão apagados.',()=>{state=fresh();canSave=true;commit()});
+  else if(act==='demo')state.tx.length||state.vaults.length>2||state.debts.length||state.fixed.length||state.dates.length?ask('Carregar exemplo?','Seus dados atuais serão substituídos.',loadDemo):loadDemo();
+  else if(act==='clear')ask('Limpar tudo?','Todos os dados do app, inclusive a foto, serão apagados.',()=>{state=fresh();canSave=true;commit()});
 });
 render();
+// PWA: só na versão hospedada (GitHub Pages)
+if(!window.claude&&'serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
 </script>
 </body>
 </html>
